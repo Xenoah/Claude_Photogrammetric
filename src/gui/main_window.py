@@ -170,14 +170,36 @@ class ReconstructionWorker(QThread):
             sparse_points, sparse_colors = sfm.get_point_cloud()
             self.log.emit(f"Sparse reconstruction: {len(sparse_points)} points")
 
-            # Skip dense reconstruction for now - return sparse result
+            cameras = sfm.get_cameras()
+
+            # Dense reconstruction
+            self.progress.emit(70, "Dense reconstruction...")
+            self.log.emit("Computing dense point cloud...")
+
+            dense = DenseReconstructor()
+
+            def dense_progress(p):
+                self.sub_progress.emit(int(p * 100))
+
+            dense_pcd = dense.multi_view_stereo(
+                images[:len(cameras)],
+                cameras,
+                sparse_points,
+                sparse_colors,
+                progress_callback=dense_progress
+            )
+
+            self.log.emit(f"Dense reconstruction: {dense_pcd.n_points} points")
+
             self.progress.emit(100, "Complete!")
             self.log.emit("Reconstruction complete!")
 
             result = {
                 'sparse_points': sparse_points,
                 'sparse_colors': sparse_colors,
-                'cameras': sfm.get_cameras()
+                'dense_points': dense_pcd.points,
+                'dense_colors': dense_pcd.colors,
+                'cameras': cameras
             }
 
             self.finished.emit(True, result)
@@ -292,6 +314,10 @@ class MainWindow(QMainWindow):
         # View Menu
         view_menu = menubar.addMenu("View")
 
+        show_dense_action = QAction("Show Dense Points", self)
+        show_dense_action.triggered.connect(self._show_dense)
+        view_menu.addAction(show_dense_action)
+
         show_sparse_action = QAction("Show Sparse Points", self)
         show_sparse_action.triggered.connect(self._show_sparse)
         view_menu.addAction(show_sparse_action)
@@ -403,8 +429,13 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Error", f"Export failed: {e}")
 
     def _export_ply(self, path: str):
-        points = self.current_result['sparse_points']
-        colors = self.current_result.get('sparse_colors')
+        # Use dense points if available, otherwise sparse
+        if 'dense_points' in self.current_result and len(self.current_result['dense_points']) > 0:
+            points = self.current_result['dense_points']
+            colors = self.current_result.get('dense_colors')
+        else:
+            points = self.current_result['sparse_points']
+            colors = self.current_result.get('sparse_colors')
 
         with open(path, 'w') as f:
             f.write("ply\n")
@@ -429,8 +460,13 @@ class MainWindow(QMainWindow):
                 f.write(line + "\n")
 
     def _export_obj(self, path: str):
-        points = self.current_result['sparse_points']
-        colors = self.current_result.get('sparse_colors')
+        # Use dense points if available, otherwise sparse
+        if 'dense_points' in self.current_result and len(self.current_result['dense_points']) > 0:
+            points = self.current_result['dense_points']
+            colors = self.current_result.get('dense_colors')
+        else:
+            points = self.current_result['sparse_points']
+            colors = self.current_result.get('sparse_colors')
 
         with open(path, 'w') as f:
             f.write("# Photogrammetry Studio - Point Cloud Export\n")
@@ -493,7 +529,7 @@ class MainWindow(QMainWindow):
 
         if success and result:
             self.current_result = result
-            self._show_sparse()
+            self._show_dense()  # Show dense by default
             self.statusbar.showMessage("Reconstruction complete!")
         else:
             self.statusbar.showMessage("Reconstruction failed")
@@ -504,6 +540,19 @@ class MainWindow(QMainWindow):
                 self.current_result['sparse_points'],
                 self.current_result.get('sparse_colors')
             )
+            self.statusbar.showMessage(f"Showing sparse: {len(self.current_result['sparse_points'])} points")
+
+    def _show_dense(self):
+        if self.current_result and 'dense_points' in self.current_result:
+            pts = self.current_result['dense_points']
+            if len(pts) > 0:
+                self.viewer_3d.set_point_cloud(
+                    pts,
+                    self.current_result.get('dense_colors')
+                )
+                self.statusbar.showMessage(f"Showing dense: {len(pts)} points")
+            else:
+                self._show_sparse()
 
     def _show_about(self):
         QMessageBox.about(
