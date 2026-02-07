@@ -191,6 +191,26 @@ class ReconstructionWorker(QThread):
 
             self.log.emit(f"Dense reconstruction: {dense_pcd.n_points} points")
 
+            # Mesh generation
+            self.progress.emit(85, "Generating mesh...")
+            self.log.emit("Generating mesh from point cloud...")
+
+            mesher = MeshGenerator()
+            mesh = mesher.create_mesh_from_points(dense_pcd.points, dense_pcd.colors)
+            self.log.emit(f"Mesh: {mesh.n_vertices} vertices, {mesh.n_faces} faces")
+
+            if mesh.n_faces > 0:
+                # Smooth mesh
+                mesh = mesher.smooth_mesh(mesh, iterations=2)
+
+                # Texture mapping
+                self.progress.emit(92, "Applying texture...")
+                self.log.emit("Applying texture from images...")
+
+                texturer = TextureMapper(texture_size=2048)
+                mesh = texturer.apply_texture(mesh, images[:len(cameras)], cameras)
+                self.log.emit("Texture mapping complete")
+
             self.progress.emit(100, "Complete!")
             self.log.emit("Reconstruction complete!")
 
@@ -199,7 +219,9 @@ class ReconstructionWorker(QThread):
                 'sparse_colors': sparse_colors,
                 'dense_points': dense_pcd.points,
                 'dense_colors': dense_pcd.colors,
-                'cameras': cameras
+                'mesh': mesh,
+                'cameras': cameras,
+                'images': images[:len(cameras)]
             }
 
             self.finished.emit(True, result)
@@ -460,7 +482,57 @@ class MainWindow(QMainWindow):
                 f.write(line + "\n")
 
     def _export_obj(self, path: str):
-        # Use dense points if available, otherwise sparse
+        """Export mesh or point cloud as OBJ file."""
+        mesh = self.current_result.get('mesh')
+
+        if mesh is not None and mesh.n_faces > 0:
+            # We have a proper mesh with faces
+            if mesh.texture is not None and mesh.uvs is not None:
+                # Export textured mesh using TextureMapper
+                base_path = path.rsplit('.', 1)[0] if path.endswith('.obj') else path
+                texturer = TextureMapper()
+                texturer.export_textured_obj(mesh, base_path)
+            else:
+                # Export mesh without texture
+                self._export_mesh_obj(path, mesh)
+        else:
+            # Fallback: export point cloud as OBJ vertices
+            self._export_point_cloud_obj(path)
+
+    def _export_mesh_obj(self, path: str, mesh):
+        """Export mesh with faces as OBJ file (without texture)."""
+        with open(path, 'w') as f:
+            f.write("# Photogrammetry Studio - Mesh Export\n")
+            f.write(f"# Vertices: {mesh.n_vertices}\n")
+            f.write(f"# Faces: {mesh.n_faces}\n\n")
+
+            # Write vertices with optional colors
+            for i, v in enumerate(mesh.vertices):
+                if mesh.colors is not None:
+                    c = mesh.colors[i]
+                    if c.max() > 1.0:
+                        c = c / 255.0
+                    f.write(f"v {v[0]} {v[1]} {v[2]} {c[0]:.4f} {c[1]:.4f} {c[2]:.4f}\n")
+                else:
+                    f.write(f"v {v[0]} {v[1]} {v[2]}\n")
+
+            f.write("\n")
+
+            # Write normals if available
+            if mesh.normals is not None:
+                for n in mesh.normals:
+                    f.write(f"vn {n[0]} {n[1]} {n[2]}\n")
+                f.write("\n")
+
+            # Write faces (OBJ uses 1-based indexing)
+            for face in mesh.faces:
+                if mesh.normals is not None:
+                    f.write(f"f {face[0]+1}//{face[0]+1} {face[1]+1}//{face[1]+1} {face[2]+1}//{face[2]+1}\n")
+                else:
+                    f.write(f"f {face[0]+1} {face[1]+1} {face[2]+1}\n")
+
+    def _export_point_cloud_obj(self, path: str):
+        """Export point cloud as OBJ vertices (no faces)."""
         if 'dense_points' in self.current_result and len(self.current_result['dense_points']) > 0:
             points = self.current_result['dense_points']
             colors = self.current_result.get('dense_colors')
@@ -470,22 +542,19 @@ class MainWindow(QMainWindow):
 
         with open(path, 'w') as f:
             f.write("# Photogrammetry Studio - Point Cloud Export\n")
-            f.write(f"# Vertices: {len(points)}\n\n")
+            f.write(f"# Vertices: {len(points)}\n")
+            f.write("# Note: Point cloud only, no mesh faces\n\n")
 
-            # Write vertices
             for i, pt in enumerate(points):
                 if colors is not None:
                     c = colors[i]
                     if c.max() <= 1.0:
-                        c = c
+                        pass  # Already normalized
                     else:
                         c = c / 255.0
                     f.write(f"v {pt[0]} {pt[1]} {pt[2]} {c[0]:.4f} {c[1]:.4f} {c[2]:.4f}\n")
                 else:
                     f.write(f"v {pt[0]} {pt[1]} {pt[2]}\n")
-
-            # Write points as individual vertices (no faces for point cloud)
-            f.write(f"\n# Point cloud - no faces\n")
 
     def _show_settings(self):
         dialog = SettingsDialog(self)
