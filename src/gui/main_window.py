@@ -71,7 +71,7 @@ class ReconstructionWorker(QThread):
             feature_type = FeatureType[self.settings.get('feature_type', 'SIFT')]
             extractor = FeatureExtractor(
                 feature_type=feature_type,
-                max_features=self.settings.get('max_features', 8000)
+                max_features=self.settings.get('max_features', 16000)
             )
 
             keypoints_list = []
@@ -115,9 +115,11 @@ class ReconstructionWorker(QThread):
             self.log.emit("Running Structure from Motion...")
 
             sfm = SfMPipeline(intrinsics)
+            sfm.set_data(keypoints_list, images)
 
-            best_match = max(matches, key=lambda m: len(m.matches))
-            self.log.emit(f"Initializing with images {best_match.idx1} and {best_match.idx2}")
+            # Find best initial pair
+            best_match = sfm.find_best_initial_pair(matches)
+            self.log.emit(f"Initializing with images {best_match.idx1} and {best_match.idx2} ({len(best_match.matches)} matches)")
 
             success = sfm.initialize(
                 best_match,
@@ -132,30 +134,38 @@ class ReconstructionWorker(QThread):
 
             self.log.emit(f"Initial reconstruction: {len(sfm.tracks)} points")
 
-            for i in range(len(images)):
-                if self._cancelled:
-                    self.finished.emit(False, None)
-                    return
+            # Register remaining images
+            for iteration in range(3):  # Multiple passes
+                for i in range(len(images)):
+                    if self._cancelled:
+                        self.finished.emit(False, None)
+                        return
 
-                if i in sfm.registered_images:
-                    continue
+                    if i in sfm.registered_images:
+                        continue
 
-                relevant_matches = [
-                    m for m in matches
-                    if (m.idx1 == i and m.idx2 in sfm.registered_images) or
-                       (m.idx2 == i and m.idx1 in sfm.registered_images)
-                ]
+                    relevant_matches = [
+                        m for m in matches
+                        if (m.idx1 == i and m.idx2 in sfm.registered_images) or
+                           (m.idx2 == i and m.idx1 in sfm.registered_images)
+                    ]
 
-                if relevant_matches:
-                    if sfm.register_image(i, keypoints_list[i], relevant_matches):
-                        self.log.emit(f"Registered image {i}")
-                        sfm.triangulate_new_points(matches, keypoints_list)
+                    if relevant_matches:
+                        if sfm.register_image(i, keypoints_list[i], relevant_matches):
+                            self.log.emit(f"Registered image {i}")
+                            new_pts = sfm.triangulate_new_points(matches, keypoints_list)
+                            self.log.emit(f"  Added {new_pts} new points")
 
-                self.sub_progress.emit(int((i + 1) / len(images) * 100))
+                    self.sub_progress.emit(int((i + 1) / len(images) * 100))
 
-            self.progress.emit(55, "Bundle adjustment...")
-            self.log.emit("Running bundle adjustment...")
-            sfm.bundle_adjustment(n_iterations=10)
+                # Bundle adjustment after each pass
+                self.log.emit(f"Bundle adjustment (pass {iteration + 1})...")
+                sfm.bundle_adjustment(n_iterations=20)
+                self.log.emit(f"  Total points: {len(sfm.tracks)}")
+
+            self.progress.emit(55, "Final bundle adjustment...")
+            self.log.emit("Running final bundle adjustment...")
+            sfm.bundle_adjustment(n_iterations=50)
 
             sparse_points, sparse_colors = sfm.get_point_cloud()
             self.log.emit(f"Sparse reconstruction: {len(sparse_points)} points")

@@ -31,9 +31,9 @@ class SettingsDialog(QDialog):
         feature_form.addRow("Feature Type:", self.feature_type)
 
         self.max_features = QSpinBox()
-        self.max_features.setRange(1000, 50000)
-        self.max_features.setValue(8000)
-        self.max_features.setSingleStep(1000)
+        self.max_features.setRange(1000, 100000)
+        self.max_features.setValue(16000)
+        self.max_features.setSingleStep(2000)
         feature_form.addRow("Max Features:", self.max_features)
 
         feature_layout.addWidget(feature_group)
